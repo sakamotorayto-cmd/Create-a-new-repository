@@ -1,0 +1,12 @@
+# Pythonの実行時に自動生成されるキャッシュフォルダ
+__pycache__/
+*.py[cod]
+
+# 仮想環境フォルダ
+.venv/
+venv/
+env/
+
+# OSが自動生成する管理ファイル
+.DS_Store
+Thumbs.db
