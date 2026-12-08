@@ -10,3 +10,6 @@ env/
 # OSが自動生成する管理ファイル
 .DS_Store
 Thumbs.db
+
+# シミュレーション出力フォルダ（Day 4以降）
+output/
