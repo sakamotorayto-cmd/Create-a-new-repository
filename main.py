@@ -1,211 +1,83 @@
-import csv
-import json
 import math
-from pathlib import Path
-from typing import Callable
+import random
 
 APP_NAME = "数値解析・シミュレーションCLI"
-VERSION = "0.4.0"
-
-OdeFunc = Callable[[float, float], float]
+VERSION = "0.5.0"
 
 
-def euler_step(f: OdeFunc, t: float, y: float, dt: float) -> float:
-    """前進オイラー法で 1 ステップ (dt) だけ状態 y を進める。"""
-    return y + dt * f(t, y)
+def estimate_pi_monte_carlo(
+    num_samples: int, seed: int | None = None
+) -> tuple[float, float, float]:
+    """モンテカルロ法で円周率 pi を推定し、(推定値, 絶対誤差, 標準誤差) を返す。"""
+    if num_samples <= 0:
+        raise ValueError("試行回数 num_samples は 1 以上の整数を指定してください。")
+
+    rng = random.Random(seed)
+
+    # [-1, 1]^2 の一様乱数点を num_samples 個生成し、単位円内部 (x^2 + y^2 <= 1.0) の割合を算出
+    hits = sum(
+        1
+        for x, y in (
+            (rng.uniform(-1.0, 1.0), rng.uniform(-1.0, 1.0))
+            for _ in range(num_samples)
+        )
+        if x * x + y * y <= 1.0
+    )
+
+    hit_ratio = hits / num_samples
+    pi_est = 4.0 * hit_ratio
+    abs_error = abs(pi_est - math.pi)
+    std_error = 4.0 * math.sqrt(hit_ratio * (1.0 - hit_ratio) / num_samples)
+
+    return pi_est, abs_error, std_error
 
 
-def rk4_step(f: OdeFunc, t: float, y: float, dt: float) -> float:
-    """古典的 4 次ルンゲ＝クッタ法 (RK4) で 1 ステップ (dt) 進める。"""
-    k1 = f(t, y)
-    k2 = f(t + 0.5 * dt, y + 0.5 * dt * k1)
-    k3 = f(t + 0.5 * dt, y + 0.5 * dt * k2)
-    k4 = f(t + dt, y + dt * k3)
-    return y + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
-
-
-def simulate_ode(
-    f: OdeFunc,
-    stepper: Callable[[OdeFunc, float, float, float], float],
-    t_start: float,
-    t_end: float,
-    dt: float,
-    y0: float,
-) -> tuple[list[float], list[float]]:
-    """指定した 1 ステップ更新関数を使って時系列リストを生成する。"""
-    if dt <= 0:
-        raise ValueError("時間刻み幅 dt は正の数を指定してください。")
-    if t_end < t_start:
-        raise ValueError("終了時刻 t_end は開始時刻 t_start 以上にしてください。")
-
-    times: list[float] = [t_start]
-    values: list[float] = [y0]
-
-    t = t_start
-    y = y0
-    num_steps = int((t_end - t_start) / dt)
-
-    for _ in range(num_steps):
-        y = stepper(f, t, y, dt)
-        t = round(t + dt, 12)
-        times.append(t)
-        values.append(y)
-
-    return times, values
-
-
-def compute_error_metrics(
-    approx_values: list[float], exact_values: list[float]
-) -> dict[str, float]:
-    """近似解リストと厳密解リストから絶対誤差・相対誤差指標を計算する。"""
-    abs_errors = [abs(a - e) for a, e in zip(approx_values, exact_values)]
-    max_abs_error = max(abs_errors)
-    rmse = math.sqrt(sum(err**2 for err in abs_errors) / len(abs_errors))
-
-    # 厳密解が 0 に近い点を除いて相対誤差を計算
-    rel_errors = [
-        abs(a - e) / abs(e)
-        for a, e in zip(approx_values, exact_values)
-        if abs(e) > 1e-12
-    ]
-    max_rel_error = max(rel_errors) if rel_errors else 0.0
-
-    return {
-        "max_abs_error": max_abs_error,
-        "rmse": rmse,
-        "max_rel_error": max_rel_error,
-    }
-
-
-def save_results_csv(
-    filepath: Path,
-    times: list[float],
-    euler_values: list[float],
-    rk4_values: list[float],
-    exact_values: list[float],
-) -> None:
-    """時系列データと各時刻の絶対誤差を CSV ファイルへ書き出す。"""
-    filepath.parent.mkdir(parents=True, exist_ok=True)
-
-    with filepath.open("w", newline="", encoding="utf-8-sig") as f:
-        writer = csv.writer(f)
-        writer.writerow([
-            "time_s",
-            "euler_v",
-            "rk4_v",
-            "exact_v",
-            "euler_abs_err",
-            "rk4_abs_err",
-        ])
-        for t, y_e, y_rk, y_ex in zip(times, euler_values, rk4_values, exact_values):
-            writer.writerow([
-                t,
-                f"{y_e:.8f}",
-                f"{y_rk:.8f}",
-                f"{y_ex:.8f}",
-                f"{abs(y_e - y_ex):.8e}",
-                f"{abs(y_rk - y_ex):.8e}",
-            ])
-
-
-def save_results_json(
-    filepath: Path,
-    metadata: dict,
-    euler_metrics: dict[str, float],
-    rk4_metrics: dict[str, float],
-    times: list[float],
-    euler_values: list[float],
-    rk4_values: list[float],
-    exact_values: list[float],
-) -> None:
-    """シミュレーション条件・誤差サマリ・時系列データを JSON ファイルへ書き出す。"""
-    filepath.parent.mkdir(parents=True, exist_ok=True)
-
-    payload = {
-        "metadata": metadata,
-        "error_metrics": {
-            "euler": euler_metrics,
-            "rk4": rk4_metrics,
-        },
-        "series": [
-            {
-                "time_s": t,
-                "euler_v": y_e,
-                "rk4_v": y_rk,
-                "exact_v": y_ex,
-                "euler_abs_err": abs(y_e - y_ex),
-                "rk4_abs_err": abs(y_rk - y_ex),
-            }
-            for t, y_e, y_rk, y_ex in zip(times, euler_values, rk4_values, exact_values)
-        ],
-    }
-
-    with filepath.open("w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
+def run_convergence_study(
+    sample_sizes: list[int], base_seed: int = 42
+) -> list[dict[str, float | int]]:
+    """複数の試行回数 N について推定精度と標準誤差の収束推移を計算する。"""
+    results: list[dict[str, float | int]] = []
+    for idx, n in enumerate(sample_sizes):
+        # 試行回数ごとに異なるシードを与えて独立な実験として評価
+        pi_est, abs_err, std_err = estimate_pi_monte_carlo(n, seed=base_seed + idx)
+        results.append({
+            "n": n,
+            "pi_est": pi_est,
+            "abs_err": abs_err,
+            "std_err": std_err,
+        })
+    return results
 
 
 def main() -> None:
     print(f"=== {APP_NAME} (v{VERSION}) ===")
-    print("対象モデル: RC直列回路のステップ応答 dv_c/dt = (E - v_c) / (R*C)\n")
+    print("対象手法: モンテカルロ法による円周率 π の推定と収束精度検証\n")
 
-    resistance = 1000.0    # 抵抗 R [Ohm]
-    capacitance = 1e-3     # 容量 C [F]
-    supply_voltage = 5.0   # 印加電圧 E [V]
-    tau = resistance * capacitance
+    seed_input = input("乱数シードを入力してください（例: 42 / 未入力ならランダム）: ").strip()
+    seed = int(seed_input) if seed_input else None
 
-    t_start = 0.0
-    t_end = 3.0
-    dt = float(input("時間刻み幅 dt [s] を入力してください（例: 0.25）: "))
-
-    rc_ode: OdeFunc = lambda t, vc: (supply_voltage - vc) / tau
-    exact_sol = lambda t: supply_voltage * (1.0 - math.exp(-t / tau))
-
-    times, euler_vc = simulate_ode(rc_ode, euler_step, t_start, t_end, dt, 0.0)
-    _, rk4_vc = simulate_ode(rc_ode, rk4_step, t_start, t_end, dt, 0.0)
-    exact_vc = [exact_sol(t) for t in times]
-
-    euler_metrics = compute_error_metrics(euler_vc, exact_vc)
-    rk4_metrics = compute_error_metrics(rk4_vc, exact_vc)
-
-    print("\n--- 誤差サマリ ---")
-    print(
-        f"Euler | MaxAbsErr: {euler_metrics['max_abs_error']:.3e} V | "
-        f"RMSE: {euler_metrics['rmse']:.3e} V | "
-        f"MaxRelErr: {euler_metrics['max_rel_error']:.3e}"
-    )
-    print(
-        f"RK4   | MaxAbsErr: {rk4_metrics['max_abs_error']:.3e} V | "
-        f"RMSE: {rk4_metrics['rmse']:.3e} V | "
-        f"MaxRelErr: {rk4_metrics['max_rel_error']:.3e}"
+    sample_sizes = [100, 1_000, 10_000, 100_000, 1_000_000]
+    convergence_rows = run_convergence_study(
+        sample_sizes, base_seed=seed if seed is not None else 42
     )
 
-    output_dir = Path("output")
-    csv_path = output_dir / "rc_transient.csv"
-    json_path = output_dir / "rc_transient.json"
+    print(f"真値 math.pi = {math.pi:.10f}\n")
+    print(f"{'試行回数 N':>11} | {'推定値 π_hat':>13} | {'絶対誤差':>11} | {'標準誤差 SE':>11}")
+    print("-" * 57)
+    for row in convergence_rows:
+        print(
+            f"{row['n']:11,d} | "
+            f"{row['pi_est']:13.8f} | "
+            f"{row['abs_err']:11.3e} | "
+            f"{row['std_err']:11.3e}"
+        )
 
-    save_results_csv(csv_path, times, euler_vc, rk4_vc, exact_vc)
-    save_results_json(
-        json_path,
-        metadata={
-            "resistance_ohm": resistance,
-            "capacitance_f": capacitance,
-            "tau_s": tau,
-            "supply_voltage_v": supply_voltage,
-            "t_start_s": t_start,
-            "t_end_s": t_end,
-            "dt_s": dt,
-        },
-        euler_metrics=euler_metrics,
-        rk4_metrics=rk4_metrics,
-        times=times,
-        euler_values=euler_vc,
-        rk4_values=rk4_vc,
-        exact_values=exact_vc,
-    )
-
-    print("\n--- ファイル出力完了 ---")
-    print(f"CSV : {csv_path}")
-    print(f"JSON: {json_path}")
+    # 任意で単発の試行回数でも確認できるようにする
+    custom_n_text = input("\n追加で確認したい試行回数 N を入力してください（スキップはEnter）: ").strip()
+    if custom_n_text:
+        custom_n = int(custom_n_text)
+        pi_est, abs_err, std_err = estimate_pi_monte_carlo(custom_n, seed=seed)
+        print(f"\n[N={custom_n:,d}] 推定値: {pi_est:.8f} | 絶対誤差: {abs_err:.3e} | 標準誤差: {std_err:.3e}")
 
 
 if __name__ == "__main__":
