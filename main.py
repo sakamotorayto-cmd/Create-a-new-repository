@@ -1,83 +1,136 @@
 import math
-import random
 
 APP_NAME = "数値解析・シミュレーションCLI"
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 
 
-def estimate_pi_monte_carlo(
-    num_samples: int, seed: int | None = None
-) -> tuple[float, float, float]:
-    """モンテカルロ法で円周率 pi を推定し、(推定値, 絶対誤差, 標準誤差) を返す。"""
-    if num_samples <= 0:
-        raise ValueError("試行回数 num_samples は 1 以上の整数を指定してください。")
+def summarize_statistics(xs: list[float], ys: list[float]) -> dict[str, float]:
+    """2 変量データ (xs, ys) の平均・不偏分散・不偏共分散・相関係数を計算する。"""
+    if len(xs) != len(ys):
+        raise ValueError("x と y のデータ点数が一致していません。")
+    n = len(xs)
+    if n < 2:
+        raise ValueError("分散・共分散・回帰の計算には 2 点以上のデータが必要です。")
 
-    rng = random.Random(seed)
+    mean_x = sum(xs) / n
+    mean_y = sum(ys) / n
 
-    # [-1, 1]^2 の一様乱数点を num_samples 個生成し、単位円内部 (x^2 + y^2 <= 1.0) の割合を算出
-    hits = sum(
-        1
-        for x, y in (
-            (rng.uniform(-1.0, 1.0), rng.uniform(-1.0, 1.0))
-            for _ in range(num_samples)
+    # 中心化偏差 (x_i - mean_x), (y_i - mean_y) を 1 回だけ計算して再利用
+    dx = [x - mean_x for x in xs]
+    dy = [y - mean_y for y in ys]
+
+    ss_xx = sum(a * a for a in dx)
+    ss_yy = sum(b * b for b in dy)
+    ss_xy = sum(a * b for a, b in zip(dx, dy))
+
+    var_x = ss_xx / (n - 1)
+    var_y = ss_yy / (n - 1)
+    cov_xy = ss_xy / (n - 1)
+
+    denom_corr = math.sqrt(ss_xx * ss_yy)
+    corr_r = ss_xy / denom_corr if denom_corr > 1e-15 else 0.0
+
+    return {
+        "n": float(n),
+        "mean_x": mean_x,
+        "mean_y": mean_y,
+        "var_x": var_x,
+        "var_y": var_y,
+        "cov_xy": cov_xy,
+        "corr_r": corr_r,
+    }
+
+
+def fit_linear_regression(xs: list[float], ys: list[float]) -> dict[str, float]:
+    """最小二乗法で y = slope * x + intercept を推定し、傾き・切片・決定係数を返す。"""
+    stats = summarize_statistics(xs, ys)
+
+    dx = [x - stats["mean_x"] for x in xs]
+    dy = [y - stats["mean_y"] for y in ys]
+
+    ss_xx = sum(a * a for a in dx)
+    ss_yy = sum(b * b for b in dy)
+    ss_xy = sum(a * b for a, b in zip(dx, dy))
+
+    if ss_xx <= 1e-15:
+        raise ZeroDivisionError(
+            "x の値がすべてほぼ等しく分散が 0 に近いため、回帰直線の傾きを計算できません。"
         )
-        if x * x + y * y <= 1.0
-    )
 
-    hit_ratio = hits / num_samples
-    pi_est = 4.0 * hit_ratio
-    abs_error = abs(pi_est - math.pi)
-    std_error = 4.0 * math.sqrt(hit_ratio * (1.0 - hit_ratio) / num_samples)
+    slope = ss_xy / ss_xx
+    intercept = stats["mean_y"] - slope * stats["mean_x"]
+    r_squared = (ss_xy * ss_xy) / (ss_xx * ss_yy) if ss_yy > 1e-15 else 0.0
 
-    return pi_est, abs_error, std_error
+    return {
+        "slope": slope,
+        "intercept": intercept,
+        "r_squared": r_squared,
+    }
 
 
-def run_convergence_study(
-    sample_sizes: list[int], base_seed: int = 42
-) -> list[dict[str, float | int]]:
-    """複数の試行回数 N について推定精度と標準誤差の収束推移を計算する。"""
-    results: list[dict[str, float | int]] = []
-    for idx, n in enumerate(sample_sizes):
-        # 試行回数ごとに異なるシードを与えて独立な実験として評価
-        pi_est, abs_err, std_err = estimate_pi_monte_carlo(n, seed=base_seed + idx)
-        results.append({
-            "n": n,
-            "pi_est": pi_est,
-            "abs_err": abs_err,
-            "std_err": std_err,
-        })
-    return results
+def parse_float_pairs(raw_text: str) -> tuple[list[float], list[float]]:
+    """'x1,y1; x2,y2; ...' 形式の文字列をパースして (xs, ys) に変換する。"""
+    xs: list[float] = []
+    ys: list[float] = []
+
+    tokens = [chunk.strip() for chunk in raw_text.split(";") if chunk.strip()]
+    if not tokens:
+        raise ValueError("データが空です。'x,y; x,y' の形式で入力してください。")
+
+    for idx, token in enumerate(tokens, start=1):
+        parts = [p.strip() for p in token.split(",")]
+        if len(parts) != 2:
+            raise ValueError(
+                f"{idx} 番目の要素 '{token}' が不正です。'x,y' のようにカンマ区切りで入力してください。"
+            )
+        try:
+            x_val = float(parts[0])
+            y_val = float(parts[1])
+        except ValueError as exc:
+            raise ValueError(
+                f"{idx} 番目の要素 '{token}' に数値へ変換できない値が含まれています。"
+            ) from exc
+
+        if not (math.isfinite(x_val) and math.isfinite(y_val)):
+            raise ValueError(f"{idx} 番目の要素に NaN または無限大が含まれています。")
+
+        xs.append(x_val)
+        ys.append(y_val)
+
+    return xs, ys
 
 
 def main() -> None:
     print(f"=== {APP_NAME} (v{VERSION}) ===")
-    print("対象手法: モンテカルロ法による円周率 π の推定と収束精度検証\n")
+    print("対象手法: 基本統計量（平均・不偏分散・不偏共分散）と最小二乗法による線形回帰\n")
 
-    seed_input = input("乱数シードを入力してください（例: 42 / 未入力ならランダム）: ").strip()
-    seed = int(seed_input) if seed_input else None
+    default_sample = "1.0, 2.3; 2.0, 4.1; 3.0, 5.8; 4.0, 8.2; 5.0, 9.9"
+    print(f"サンプルデータ例: {default_sample}")
+    user_input = input("データ (x,y; x,y...) を入力してください（Enterでサンプル使用）: ").strip()
+    raw_text = user_input if user_input else default_sample
 
-    sample_sizes = [100, 1_000, 10_000, 100_000, 1_000_000]
-    convergence_rows = run_convergence_study(
-        sample_sizes, base_seed=seed if seed is not None else 42
-    )
+    try:
+        xs, ys = parse_float_pairs(raw_text)
+        stats = summarize_statistics(xs, ys)
+        reg = fit_linear_regression(xs, ys)
+    except (ValueError, ZeroDivisionError) as err:
+        print(f"\n[入力・計算エラー] {err}")
+        return
 
-    print(f"真値 math.pi = {math.pi:.10f}\n")
-    print(f"{'試行回数 N':>11} | {'推定値 π_hat':>13} | {'絶対誤差':>11} | {'標準誤差 SE':>11}")
-    print("-" * 57)
-    for row in convergence_rows:
-        print(
-            f"{row['n']:11,d} | "
-            f"{row['pi_est']:13.8f} | "
-            f"{row['abs_err']:11.3e} | "
-            f"{row['std_err']:11.3e}"
-        )
+    sign = "+" if reg["intercept"] >= 0 else "-"
+    print("\n--- 基本統計量 ---")
+    print(f"データ数 n     : {int(stats['n'])}")
+    print(f"平均 (x̄, ȳ)   : ({stats['mean_x']:.6f}, {stats['mean_y']:.6f})")
+    print(f"不偏分散 s_x^2 : {stats['var_x']:.6f}")
+    print(f"不偏分散 s_y^2 : {stats['var_y']:.6f}")
+    print(f"不偏共分散 s_xy: {stats['cov_xy']:.6f}")
+    print(f"相関係数 r     : {stats['corr_r']:.6f}")
 
-    # 任意で単発の試行回数でも確認できるようにする
-    custom_n_text = input("\n追加で確認したい試行回数 N を入力してください（スキップはEnter）: ").strip()
-    if custom_n_text:
-        custom_n = int(custom_n_text)
-        pi_est, abs_err, std_err = estimate_pi_monte_carlo(custom_n, seed=seed)
-        print(f"\n[N={custom_n:,d}] 推定値: {pi_est:.8f} | 絶対誤差: {abs_err:.3e} | 標準誤差: {std_err:.3e}")
+    print("\n--- 最小二乗法 回帰結果 ---")
+    print(f"回帰式         : y = {reg['slope']:.6f} * x {sign} {abs(reg['intercept']):.6f}")
+    print(f"傾き a         : {reg['slope']:.6f}")
+    print(f"切片 b         : {reg['intercept']:.6f}")
+    print(f"決定係数 R^2   : {reg['r_squared']:.6f}")
 
 
 if __name__ == "__main__":
